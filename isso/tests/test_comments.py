@@ -742,7 +742,10 @@ class TestModeratedComments(unittest.TestCase):
         self.client = JSONClient(self.app, Response)
 
     def tearDown(self):
-        os.unlink(self.path)
+        try:
+            os.unlink(self.path)
+        except PermissionError:
+            pass
 
     def testAddComment(self):
         rv = self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))

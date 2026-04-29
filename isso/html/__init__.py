@@ -94,18 +94,12 @@ class Markup(object):
             logging.info("Using Mistune as Markdown rendering engine")
         elif not conf_markup.has_option("renderer") or conf_markup.get("renderer") == "misaka":
             # We do not want to depend on Misaka unless it is actually used
-            try:
-                from isso.html.misaka import MisakaMarkdown
+            from isso.html.misaka import MisakaMarkdown
 
-                self.parser = MisakaMarkdown(conf)
-                logging.warning(
-                    "Misaka has been deprecated. Please switch to Mistune for Markdown rendering before the next release."
-                )
-            except ImportError:
-                logging.warning("Misaka not available, falling back to Mistune")
-                from isso.html.mistune import MistuneMarkdown
-
-                self.parser = MistuneMarkdown(conf.section("markup.mistune"))
+            self.parser = MisakaMarkdown(conf)
+            logging.warning(
+                "Misaka has been deprecated. Please switch to Mistune for Markdown rendering before the next release."
+            )
         else:
             logging.fatal(
                 "The `renderer` configuration option is set to an unknown value: %s. Set to either `mistune` or `misaka`.",
