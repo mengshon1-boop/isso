@@ -267,17 +267,32 @@ var insert = function({ comment, scrollIntoView, offset }) {
             }
         };
 
-        $("a.isso-upvote", footer).on("click", function () {
-            api.like(comment.id).then(function (rv) {
-                votes(rv.likes - rv.dislikes);
+        if (comment.mode === 1) {
+            $("a.isso-upvote", footer).on("click", function () {
+                api.like(comment.id).then(function (rv) {
+                    votes(rv.likes - rv.dislikes);
+                });
             });
-        });
 
-        $("a.isso-downvote", footer).on("click", function () {
-            api.dislike(comment.id).then(function (rv) {
-                votes(rv.likes - rv.dislikes);
+            $("a.isso-downvote", footer).on("click", function () {
+                api.dislike(comment.id).then(function (rv) {
+                    votes(rv.likes - rv.dislikes);
+                });
             });
-        });
+        } else {
+            var upvoteBtn = $("a.isso-upvote", footer);
+            var downvoteBtn = $("a.isso-downvote", footer);
+            if (upvoteBtn) {
+                upvoteBtn.classList.add('isso-vote-disabled');
+                upvoteBtn.style.pointerEvents = 'none';
+                upvoteBtn.style.opacity = '0.5';
+            }
+            if (downvoteBtn) {
+                downvoteBtn.classList.add('isso-vote-disabled');
+                downvoteBtn.style.pointerEvents = 'none';
+                downvoteBtn.style.opacity = '0.5';
+            }
+        }
 
         votes(comment.likes - comment.dislikes);
     }
