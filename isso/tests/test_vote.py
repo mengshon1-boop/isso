@@ -141,8 +141,11 @@ class TestVote(unittest.TestCase):
         author = self.makeClient("127.0.0.1")
         author.post("/new?uri=test", data=json.dumps({"text": "..."}))
 
+        self.makeClient("192.168.1.2").post("/new?uri=test", data=json.dumps({"text": "reply", "parent": 1}))
+
         rv = author.delete("/id/1")
         self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["mode"], 4)
 
         rv = self.makeClient("1.2.3.4").post("/id/1/like")
         self.assertEqual(rv.status_code, 200)
