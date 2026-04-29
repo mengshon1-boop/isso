@@ -5,6 +5,8 @@ import bleach
 
 logger = logging.getLogger("isso")
 
+ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
+
 
 class Sanitizer(object):
     # pattern to match a valid class attribute for code tags
@@ -54,7 +56,13 @@ class Sanitizer(object):
         self.attributes = {"table": ["align"], "a": ["href"], "code": Sanitizer.allow_attribute_class, "*": attributes}
 
     def sanitize(self, text):
-        clean_html = bleach.clean(text, tags=self.elements, attributes=self.attributes, strip=True)
+        clean_html = bleach.clean(
+            text,
+            tags=self.elements,
+            attributes=self.attributes,
+            protocols=ALLOWED_PROTOCOLS,
+            strip=True,
+        )
 
         def set_links(attrs, new=False):
             # Linker can misinterpret text as a domain name and create new invalid links.
@@ -66,7 +74,18 @@ class Sanitizer(object):
 
             if href_key not in attrs:
                 return attrs
-            if attrs[href_key].startswith("mailto:"):
+
+            href = attrs[href_key]
+
+            # Defense in depth: explicitly check for allowed protocols
+            # even though bleach.clean should have already filtered them
+            href_lower = href.lower()
+            if not any(href_lower.startswith(proto + ":") for proto in ALLOWED_PROTOCOLS):
+                del attrs[href_key]
+                return attrs
+
+            # mailto: links don't need nofollow/noopener
+            if href_lower.startswith("mailto:"):
                 return attrs
 
             rel_key = (None, "rel")
