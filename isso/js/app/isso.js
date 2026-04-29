@@ -308,6 +308,17 @@ var insert = function({ comment, scrollIntoView, offset }) {
 
                 text.textContent = "";
                 text.append(textarea);
+            }, function(err) {
+                console.error("Failed to view comment for editing:", err);
+                if ($("a.isso-edit", footer) !== null) {
+                    $("a.isso-edit", footer).remove();
+                }
+                if ($("a.isso-cancel", footer) !== null) {
+                    $("a.isso-cancel", footer).remove();
+                }
+                if (avatar !== null) {
+                    avatar.show();
+                }
             });
 
             if (avatar !== null) {
@@ -327,6 +338,15 @@ var insert = function({ comment, scrollIntoView, offset }) {
                     api.modify(comment.id, {"text": textarea.value}).then(function(rv) {
                         text.innerHTML = rv.text;
                         comment.text = rv.text;
+                    }, function(err) {
+                        console.error("Failed to modify comment:", err);
+                        text.innerHTML = comment.text;
+                        if ($("a.isso-edit", footer) !== null) {
+                            $("a.isso-edit", footer).remove();
+                        }
+                        if ($("a.isso-delete", footer) !== null) {
+                            $("a.isso-delete", footer).remove();
+                        }
                     });
                 }
             } else {
@@ -341,7 +361,9 @@ var insert = function({ comment, scrollIntoView, offset }) {
             }
 
             $("a.isso-cancel", footer).remove();
-            $("a.isso-edit", footer).textContent = i18n.translate("comment-edit");
+            if ($("a.isso-edit", footer) !== null) {
+                $("a.isso-edit", footer).textContent = i18n.translate("comment-edit");
+            }
         }
     );
 
@@ -369,13 +391,23 @@ var insert = function({ comment, scrollIntoView, offset }) {
                     $("a.isso-delete", footer).remove();
                 }
                 del.textContent = i18n.translate("comment-delete");
+            }, function(err) {
+                console.error("Failed to delete comment:", err);
+                $("span.isso-note", header).textContent = i18n.translate("comment-deleted");
+                text.innerHTML = "<p>&nbsp;</p>";
+                if ($("a.isso-edit", footer) !== null) {
+                    $("a.isso-edit", footer).remove();
+                }
+                if ($("a.isso-delete", footer) !== null) {
+                    $("a.isso-delete", footer).remove();
+                }
             });
         }
     );
 
-    // remove edit and delete buttons when cookie is gone
+    // remove edit and delete buttons when cookie is gone or comment is deleted
     var clear = function(button) {
-        if (! utils.cookie("isso-" + comment.id)) {
+        if (! utils.cookie("isso-" + comment.id) || comment.mode === 4) {
             if ($(button, footer) !== null) {
                 $(button, footer).remove();
             }
@@ -386,6 +418,15 @@ var insert = function({ comment, scrollIntoView, offset }) {
 
     clear("a.isso-edit");
     clear("a.isso-delete");
+
+    if (comment.mode === 4) {
+        if ($("a.isso-edit", footer) !== null) {
+            $("a.isso-edit", footer).remove();
+        }
+        if ($("a.isso-delete", footer) !== null) {
+            $("a.isso-delete", footer).remove();
+        }
+    }
 
     // show direct reply to own comment when cookie is max aged
     var show = function(el) {

@@ -915,3 +915,218 @@ class TestPurgeComments(unittest.TestCase):
         self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))
         self.app.db.comments.purge(3600)
         self.assertEqual(self.client.get("/id/1").status_code, 200)
+
+
+class TestEditAuthorization(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp()
+        os.close(fd)
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+        self.conf = conf
+
+        class App(Isso, core.Mixin):
+            pass
+
+        self.app = App(conf)
+        self.app.wsgi_app = FakeIP(self.app.wsgi_app, "192.168.1.1")
+
+        self.client = JSONClient(self.app, Response)
+        self.get = self.client.get
+        self.put = self.client.put
+        self.post = self.client.post
+        self.delete = self.client.delete
+
+    def tearDown(self):
+        try:
+            del self.app
+            import gc
+            gc.collect()
+            if os.path.exists(self.path):
+                os.unlink(self.path)
+        except (PermissionError, OSError):
+            pass
+
+    def testEditNonExistentComment(self):
+        rv = self.put("/id/999", data=json.dumps({"text": "Edited text"}))
+        self.assertEqual(rv.status_code, 404)
+
+    def testViewNonExistentComment(self):
+        rv = self.get("/id/999")
+        self.assertEqual(rv.status_code, 404)
+
+    def testDeleteNonExistentComment(self):
+        rv = self.delete("/id/999")
+        self.assertEqual(rv.status_code, 404)
+
+    def testEditDeletedComment(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "First"}))
+        self.post("/new?uri=test", data=json.dumps({"text": "Second", "parent": 1}))
+
+        self.delete("/id/1")
+
+        self.assertEqual(self.app.db.comments.get(1)["mode"], 4)
+
+        rv = self.put("/id/1", data=json.dumps({"text": "Edited"}))
+        self.assertEqual(rv.status_code, 403)
+
+    def testViewDeletedComment(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "First"}))
+        self.post("/new?uri=test", data=json.dumps({"text": "Second", "parent": 1}))
+
+        self.delete("/id/1")
+
+        self.assertEqual(self.app.db.comments.get(1)["mode"], 4)
+
+        rv = self.get("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testDeleteAlreadyDeletedComment(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "First"}))
+        self.post("/new?uri=test", data=json.dumps({"text": "Second", "parent": 1}))
+
+        self.delete("/id/1")
+
+        self.assertEqual(self.app.db.comments.get(1)["mode"], 4)
+
+        rv = self.delete("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testEditWithoutCookie(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        self.client.delete_cookie(key="1", domain="localhost")
+
+        rv = self.put("/id/1", data=json.dumps({"text": "Edited text"}))
+        self.assertEqual(rv.status_code, 403)
+
+    def testViewWithoutCookie(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        self.client.delete_cookie(key="1", domain="localhost")
+
+        rv = self.get("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testDeleteWithoutCookie(self):
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        self.client.delete_cookie(key="1", domain="localhost")
+
+        rv = self.delete("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testEditByDifferentUser(self):
+        alice = JSONClient(self.app, Response)
+        bob = JSONClient(self.app, Response)
+
+        alice.post("/new?uri=test", data=json.dumps({"text": "Alice's comment"}))
+
+        rv = bob.put("/id/1", data=json.dumps({"text": "Bob edited this"}))
+        self.assertEqual(rv.status_code, 403)
+
+    def testViewByDifferentUser(self):
+        alice = JSONClient(self.app, Response)
+        bob = JSONClient(self.app, Response)
+
+        alice.post("/new?uri=test", data=json.dumps({"text": "Alice's comment"}))
+
+        rv = bob.get("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testDeleteByDifferentUser(self):
+        alice = JSONClient(self.app, Response)
+        bob = JSONClient(self.app, Response)
+
+        alice.post("/new?uri=test", data=json.dumps({"text": "Alice's comment"}))
+
+        rv = bob.delete("/id/1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testEditWithWrongCookie(self):
+        client1 = JSONClient(self.app, Response)
+        client2 = JSONClient(self.app, Response)
+
+        client1.post("/new?uri=test", data=json.dumps({"text": "Comment 1"}))
+        client2.post("/new?uri=test", data=json.dumps({"text": "Comment 2"}))
+
+        rv = client1.put("/id/2", data=json.dumps({"text": "Edited by client1"}))
+        self.assertEqual(rv.status_code, 403)
+
+        rv = client2.put("/id/1", data=json.dumps({"text": "Edited by client2"}))
+        self.assertEqual(rv.status_code, 403)
+
+
+class TestEditAuthorizationExpired(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp()
+        os.close(fd)
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("general", "max-age", "1")
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+        self.conf = conf
+
+        class App(Isso, core.Mixin):
+            pass
+
+        self.app = App(conf)
+        self.app.wsgi_app = FakeIP(self.app.wsgi_app, "192.168.1.1")
+
+        self.client = JSONClient(self.app, Response)
+        self.get = self.client.get
+        self.put = self.client.put
+        self.post = self.client.post
+        self.delete = self.client.delete
+
+    def tearDown(self):
+        try:
+            del self.app
+            import gc
+            gc.collect()
+            if os.path.exists(self.path):
+                os.unlink(self.path)
+        except (PermissionError, OSError):
+            pass
+
+    def testEditAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.put("/id/1", data=json.dumps({"text": "Edited text"}))
+        self.assertEqual(rv.status_code, 403)
+
+    def testViewAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testDeleteAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.delete("/id/1")
+        self.assertEqual(rv.status_code, 403)
