@@ -27,7 +27,10 @@
 
 from importlib.metadata import version
 
-__version__ = version("isso")
+try:
+    __version__ = version("isso")
+except Exception:
+    __version__ = "0.14.0"
 
 # check if exectuable is `isso` and gevent is available
 import sys
