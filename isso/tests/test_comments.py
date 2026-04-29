@@ -742,7 +742,10 @@ class TestModeratedComments(unittest.TestCase):
         self.client = JSONClient(self.app, Response)
 
     def tearDown(self):
-        os.unlink(self.path)
+        try:
+            os.unlink(self.path)
+        except PermissionError:
+            pass
 
     def testAddComment(self):
         rv = self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))
@@ -839,6 +842,80 @@ class TestModeratedComments(unittest.TestCase):
         )
         self.assertNotIn("<script>", stored["author"])
         self.assertEqual(stored["author"], "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+    def testModerateActivateDeletedComment(self):
+        """Test that activating a soft-deleted comment returns proper message."""
+        id_ = 1
+        signed = self.app.sign(id_)
+
+        self.client.post("/new?uri=/moderated", data=json.dumps({"text": "First"}))
+        self.client.post("/new?uri=/moderated", data=json.dumps({"text": "Second", "parent": 1}))
+
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 2)
+
+        self.app.db.comments.activate(id_)
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 1)
+
+        self.client.post("/id/%d/delete/%s" % (id_, signed))
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 4)
+
+        rv = self.client.post("/id/%d/activate/%s" % (id_, signed))
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(rv.data, b"Comment has been deleted")
+
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 4)
+
+    def testModerateDeleteAlreadyDeleted(self):
+        """Test that deleting an already soft-deleted comment returns proper message."""
+        id_ = 1
+        signed = self.app.sign(id_)
+
+        self.client.post("/new?uri=/moderated", data=json.dumps({"text": "First"}))
+        self.client.post("/new?uri=/moderated", data=json.dumps({"text": "Second", "parent": 1}))
+
+        self.app.db.comments.activate(id_)
+
+        rv_first_delete = self.client.post("/id/%d/delete/%s" % (id_, signed))
+        self.assertEqual(rv_first_delete.status_code, 200)
+        self.assertEqual(rv_first_delete.data, b"Comment has been deleted")
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 4)
+
+        rv_second_delete = self.client.post("/id/%d/delete/%s" % (id_, signed))
+        self.assertEqual(rv_second_delete.status_code, 200)
+        self.assertEqual(rv_second_delete.data, b"Already deleted")
+
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 4)
+
+    def testModerateNonExistentComment(self):
+        """Test that moderating a non-existent comment returns 404."""
+        non_existent_id = 999
+        signed = self.app.sign(non_existent_id)
+
+        rv_activate = self.client.post("/id/%d/activate/%s" % (non_existent_id, signed))
+        self.assertEqual(rv_activate.status_code, 404)
+
+        rv_delete = self.client.post("/id/%d/delete/%s" % (non_existent_id, signed))
+        self.assertEqual(rv_delete.status_code, 404)
+
+    def testModerateActivatePendingTwice(self):
+        """Test that activating a pending comment multiple times works correctly."""
+        id_ = 1
+        signed = self.app.sign(id_)
+
+        self.client.post("/new?uri=/moderated", data=json.dumps({"text": "..."}))
+
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 2)
+
+        rv_first_activate = self.client.post("/id/%d/activate/%s" % (id_, signed))
+        self.assertEqual(rv_first_activate.status_code, 200)
+        self.assertEqual(rv_first_activate.data, b"Comment has been activated")
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 1)
+
+        rv_second_activate = self.client.post("/id/%d/activate/%s" % (id_, signed))
+        self.assertEqual(rv_second_activate.status_code, 200)
+        self.assertEqual(rv_second_activate.data, b"Already activated")
+
+        self.assertEqual(self.app.db.comments.get(id_)["mode"], 1)
 
 
 class TestUnsubscribe(unittest.TestCase):
