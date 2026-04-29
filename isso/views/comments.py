@@ -485,6 +485,9 @@ class API(object):
         if rv is None:
             raise NotFound
 
+        if rv["mode"] == 4:
+            raise Forbidden
+
         try:
             self.isso.unsign(request.cookies.get(str(id), ""))
         except (SignatureExpired, BadSignature):
@@ -539,6 +542,13 @@ class API(object):
 
     @xhr
     def edit(self, environ, request, id):
+        item = self.comments.get(id)
+        if item is None:
+            raise NotFound
+
+        if item["mode"] == 4:
+            raise Forbidden
+
         try:
             rv = self.isso.unsign(request.cookies.get(str(id), ""))
         except (SignatureExpired, BadSignature):
@@ -547,8 +557,7 @@ class API(object):
         if rv[0] != id:
             raise Forbidden
 
-        # verify checksum, mallory might skip cookie deletion when he deletes a comment
-        if rv[1] != sha1(self.comments.get(id)["text"]):
+        if rv[1] != sha1(item["text"]):
             raise Forbidden
 
         data = request.json
@@ -630,6 +639,13 @@ class API(object):
 
     @xhr
     def delete(self, environ, request, id):
+        item = self.comments.get(id)
+        if item is None:
+            raise NotFound
+
+        if item["mode"] == 4:
+            raise Forbidden
+
         try:
             rv = self.isso.unsign(request.cookies.get(str(id), ""))
         except (SignatureExpired, BadSignature):
@@ -638,14 +654,8 @@ class API(object):
             if rv[0] != id:
                 raise Forbidden
 
-            # verify checksum, mallory might skip cookie deletion when he deletes a comment
-            if rv[1] != sha1(self.comments.get(id)["text"]):
+            if rv[1] != sha1(item["text"]):
                 raise Forbidden
-
-        item = self.comments.get(id)
-
-        if item is None:
-            raise NotFound
 
         self.cache.delete("hash", (item["email"] or item["remote_addr"]).encode("utf-8"))
 
