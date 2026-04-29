@@ -915,3 +915,190 @@ class TestPurgeComments(unittest.TestCase):
         self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))
         self.app.db.comments.purge(3600)
         self.assertEqual(self.client.get("/id/1").status_code, 200)
+
+
+class TestXSSInCommentText(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp()
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+        self.conf = conf
+
+        class App(Isso, core.Mixin):
+            pass
+
+        self.app = App(conf)
+        self.app.wsgi_app = FakeIP(self.app.wsgi_app, "192.168.1.1")
+
+        self.client = JSONClient(self.app, Response)
+        self.get = self.client.get
+        self.put = self.client.put
+        self.post = self.client.post
+
+    def tearDown(self):
+        try:
+            if hasattr(self, 'app'):
+                if hasattr(self.app, 'db'):
+                    if hasattr(self.app.db, 'con'):
+                        self.app.db.con.close()
+        except Exception:
+            pass
+        try:
+            import gc
+            gc.collect()
+            os.unlink(self.path)
+        except Exception:
+            pass
+
+    def assertSanitized(self, html_text, comment=""):
+        self.assertNotIn("<script", html_text.lower(), f"{comment}: script tag should be removed")
+        self.assertNotIn("</script", html_text.lower(), f"{comment}: script tag should be removed")
+        self.assertNotIn('href="javascript:', html_text.lower(), f"{comment}: javascript: protocol in href should be removed")
+        self.assertNotIn("href='javascript:", html_text.lower(), f"{comment}: javascript: protocol in href should be removed")
+        self.assertNotIn("javascript:", html_text.lower().replace(" ", ""), f"{comment}: javascript: protocol should be removed")
+
+    def testCreateCommentWithMarkdownJavascriptLink(self):
+        payload = "This is a [malicious link](javascript:alert(1)) in markdown"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Create with markdown javascript: link")
+        self.assertIn("malicious link", result["text"])
+        self.assertIn("markdown", result["text"])
+        self.assertNotIn("href=\"javascript", result["text"])
+
+    def testCreateCommentWithMarkdownUppercaseJavascriptLink(self):
+        payload = "This is a [malicious link](JAVASCRIPT:alert(1)) in markdown"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Create with uppercase javascript: link")
+        self.assertNotIn("href=\"javascript", result["text"].lower())
+
+    def testCreateCommentWithDataProtocolLink(self):
+        payload = "This is a [data link](data:text/html,<script>alert(1)</script>)"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Create with data: protocol link")
+        self.assertNotIn("href=\"data:", result["text"])
+
+    def testCreateCommentWithVbscriptProtocolLink(self):
+        payload = "This is a [vbscript link](vbscript:msgbox(1))"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Create with vbscript: protocol link")
+        self.assertNotIn("href=\"vbscript", result["text"])
+
+    def testEditCommentWithMarkdownXSS(self):
+        self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Original text"}))
+
+        malicious_text = "Edited [malicious](javascript:alert(1)) [data](data:text/html,x) content"
+        self.put("/id/1", data=json.dumps({"text": malicious_text}))
+
+        rv = self.get("/id/1")
+        self.assertEqual(rv.status_code, 200)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Edit with markdown XSS")
+        self.assertIn("Edited", result["text"])
+        self.assertIn("malicious", result["text"])
+        self.assertNotIn("javascript:", result["text"].lower())
+        self.assertNotIn("data:", result["text"].lower())
+
+    def testPreviewWithMarkdownXSS(self):
+        payload = "Preview [evil](javascript:alert(1)) and [data](data:text/html,x) links"
+        rv = self.post("/preview", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 200)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Preview with markdown XSS")
+        self.assertIn("Preview", result["text"])
+        self.assertIn("evil", result["text"])
+        self.assertNotIn("javascript:", result["text"].lower())
+        self.assertNotIn("data:", result["text"].lower())
+
+    def testNormalMarkdownLinksPreserved(self):
+        payload = "Check [this link](http://example.com) and [secure link](https://example.org)"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn('href="http://example.com"', result["text"])
+        self.assertIn('href="https://example.org"', result["text"])
+        self.assertIn("rel=", result["text"])
+        self.assertIn("nofollow", result["text"])
+        self.assertIn("noopener", result["text"])
+
+    def testMailtoMarkdownLinkPreserved(self):
+        payload = "Email: [test@example.com](mailto:test@example.com)"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn('href="mailto:test@example.com"', result["text"])
+
+    def testCodeBlocksPreserved(self):
+        payload = "Inline `code` and block:\n\n```python\nprint('hello')\n```"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn("<code>", result["text"])
+        self.assertIn("<pre>", result["text"])
+        self.assertIn("print", result["text"])
+        self.assertIn("hello", result["text"])
+
+    def testBlockquotesPreserved(self):
+        payload = "> This is a quote\n\nNormal text"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn("<blockquote>", result["text"])
+        self.assertIn("This is a quote", result["text"])
+
+    def testListsPreserved(self):
+        payload = "- Item 1\n- Item 2\n\n1. First\n2. Second"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn("<ul>", result["text"])
+        self.assertIn("<ol>", result["text"])
+        self.assertIn("Item 1", result["text"])
+        self.assertIn("First", result["text"])
+
+    def testEmphasisPreserved(self):
+        payload = "**bold** and *italic* text"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn("<strong>bold</strong>", result["text"])
+        self.assertIn("<em>italic</em>", result["text"])
+
+    def testComplexMarkdownXSSCombination(self):
+        payload = (
+            "Normal [good](http://example.com) and "
+            "[evil](javascript:alert(1)) and "
+            "[data](data:text/html,x) and "
+            "[vb](vbscript:msgbox(1)) links"
+        )
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertSanitized(result["text"], "Complex markdown XSS combination")
+        self.assertIn('href="http://example.com"', result["text"])
+        self.assertIn("good", result["text"])
+        self.assertIn("evil", result["text"])
+        self.assertIn("data", result["text"])
+        self.assertIn("vb", result["text"])
+        self.assertNotIn("javascript:", result["text"].lower())
+        self.assertNotIn("data:", result["text"].lower())
+        self.assertNotIn("vbscript:", result["text"].lower())
+
+    def testHtmlInMarkdownIsEscaped(self):
+        payload = "Text with <script>alert(1)</script> raw HTML"
+        rv = self.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": payload}))
+        self.assertEqual(rv.status_code, 201)
+        result = loads(rv.data)
+        self.assertIn("alert(1)", result["text"])
+        self.assertIn("raw HTML", result["text"])
+        self.assertIn("&lt;script&gt;", result["text"])
+        self.assertNotIn("<script>", result["text"])
