@@ -134,7 +134,15 @@ var remove = function(id) {
 var view = function(id, plain) {
     var deferred = Q.defer();
     curl("GET", endpoint + "/id/" + id + "?" + qs({plain: plain}), null,
-        function(rv) { deferred.resolve(JSON.parse(rv.body)); });
+        function(rv) {
+            if (rv.status === 403) {
+                deferred.reject("Not authorized to view this comment!");
+            } else if (rv.status === 200) {
+                deferred.resolve(JSON.parse(rv.body));
+            } else {
+                deferred.reject(rv.body);
+            }
+        });
     return deferred.promise;
 };
 

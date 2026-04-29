@@ -1057,3 +1057,76 @@ class TestEditAuthorization(unittest.TestCase):
 
         rv = client2.put("/id/1", data=json.dumps({"text": "Edited by client2"}))
         self.assertEqual(rv.status_code, 403)
+
+
+class TestEditAuthorizationExpired(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp()
+        os.close(fd)
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("general", "max-age", "1")
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+        self.conf = conf
+
+        class App(Isso, core.Mixin):
+            pass
+
+        self.app = App(conf)
+        self.app.wsgi_app = FakeIP(self.app.wsgi_app, "192.168.1.1")
+
+        self.client = JSONClient(self.app, Response)
+        self.get = self.client.get
+        self.put = self.client.put
+        self.post = self.client.post
+        self.delete = self.client.delete
+
+    def tearDown(self):
+        try:
+            del self.app
+            import gc
+            gc.collect()
+            if os.path.exists(self.path):
+                os.unlink(self.path)
+        except (PermissionError, OSError):
+            pass
+
+    def testEditAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.put("/id/1", data=json.dumps({"text": "Edited text"}))
+        self.assertEqual(rv.status_code, 403)
+
+    def testViewAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 403)
+
+    def testDeleteAfterMaxAgeExpired(self):
+        import time
+
+        self.post("/new?uri=test", data=json.dumps({"text": "Original text"}))
+
+        rv = self.get("/id/1?plain=1")
+        self.assertEqual(rv.status_code, 200)
+
+        time.sleep(2)
+
+        rv = self.delete("/id/1")
+        self.assertEqual(rv.status_code, 403)
