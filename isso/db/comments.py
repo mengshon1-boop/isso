@@ -1,5 +1,6 @@
 # -*- encoding: utf-8 -*-
 
+import json
 import logging
 import time
 
@@ -103,6 +104,7 @@ class Comments:
         if c.get("parent") is not None:
             c["parent"] = _find(uri, c["parent"])
 
+        initial_voters = {c["remote_addr"]: 0}
         self.db.execute(
             [
                 "INSERT INTO comments (",
@@ -124,7 +126,7 @@ class Comments:
                 c.get("author"),
                 c.get("email"),
                 c.get("website"),
-                memoryview(Bloomfilter(iterable=[c["remote_addr"]]).array),
+                memoryview(json.dumps(initial_voters).encode("utf-8")),
                 c.get("notification"),
                 uri,
             ),
@@ -356,18 +358,78 @@ class Comments:
         self._remove_stale()
         return self.get(id)
 
+    def _parse_voters(self, voters_blob, likes, dislikes):
+        """Parse voters data from blob.
+        Returns a tuple (voters_dict, bloomfilter, is_new_format):
+        - voters_dict: dict mapping remote_addr to vote_type (for new JSON format)
+        - bloomfilter: Bloomfilter instance (for old format)
+        - is_new_format: boolean indicating if this is new JSON format
+
+        New format (JSON):
+        - Stores a dict mapping remote_addr to vote_type (1=like, -1=dislike, 0=author)
+        - Supports distinguishing between like/dislike and changing votes
+
+        Old format (Bloomfilter):
+        - Only tracks if an IP has voted (cannot distinguish like vs dislike)
+        - Kept for backward compatibility with existing data
+        """
+        try:
+            if isinstance(voters_blob, memoryview):
+                voters_blob = bytes(voters_blob)
+            if isinstance(voters_blob, bytes):
+                voters_str = voters_blob.decode("utf-8")
+            elif isinstance(voters_blob, str):
+                voters_str = voters_blob
+            else:
+                raise TypeError(f"Unsupported type for voters_blob: {type(voters_blob)}")
+            voters_dict = json.loads(voters_str)
+            if isinstance(voters_dict, dict):
+                return voters_dict, None, True
+        except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
+            pass
+
+        bf = Bloomfilter(bytearray(voters_blob), likes + dislikes)
+        return None, bf, False
+
+    def _serialize_voters(self, voters_dict):
+        """Serialize voters dict to JSON blob (new format)."""
+        return memoryview(json.dumps(voters_dict).encode("utf-8"))
+
+    def _serialize_bloomfilter(self, bf):
+        """Serialize Bloomfilter to blob (old format, kept for compatibility)."""
+        return memoryview(bf.array)
+
     def vote(self, upvote, id, remote_addr):
         """+1 a given comment. Returns the new like count (may not change because
         the creater can't vote on his/her own comment and multiple votes from the
-        same ip address are ignored as well)."""
+        same ip address are ignored as well).
 
-        rv = self.db.execute("SELECT likes, dislikes, voters FROM comments WHERE id=?", (id,)).fetchone()
+        Enhanced logic:
+        - Only published comments (mode=1) can be voted
+        - Same visitor can only have one valid vote per comment
+        - Changing vote type cancels the old vote and applies the new vote (only for new format)
+
+        Backward compatibility:
+        - Old format (Bloomfilter): Only tracks if voted, cannot distinguish like vs dislike
+        - New format (JSON): Full vote type tracking and change support
+        - All new votes are saved in new format for future feature support
+        """
+
+        rv = self.db.execute("SELECT likes, dislikes, voters, mode FROM comments WHERE id=?", (id,)).fetchone()
 
         if rv is None:
             return None
 
         operation_name = "Upvote" if upvote else "Downvote"
-        likes, dislikes, voters = rv
+        likes, dislikes, voters_blob, mode = rv
+
+        if mode != 1:
+            message = "{} denied because comment is not published (mode={})".format(
+                operation_name, mode
+            )
+            logger.debug("Comments.vote(id=%s): %s", id, message)
+            return {"likes": likes, "dislikes": dislikes, "message": message}
+
         if likes + dislikes >= MAX_LIKES_AND_DISLIKES:
             message = '{} denied due to a "likes + dislikes" total too high ({} >= {})'.format(
                 operation_name, likes + dislikes, MAX_LIKES_AND_DISLIKES
@@ -375,27 +437,97 @@ class Comments:
             logger.debug("Comments.vote(id=%s): %s", id, message)
             return {"likes": likes, "dislikes": dislikes, "message": message}
 
-        bf = Bloomfilter(bytearray(voters), likes + dislikes)
-        if remote_addr in bf:
-            message = "{} denied because a vote has already been registered for this remote address: {}".format(
-                operation_name, remote_addr
+        voters_dict, bf, is_new_format = self._parse_voters(voters_blob, likes, dislikes)
+        new_vote_type = 1 if upvote else -1
+
+        if is_new_format:
+            if remote_addr in voters_dict:
+                old_vote_type = voters_dict[remote_addr]
+
+                if old_vote_type == 0:
+                    message = "{} denied because the comment author cannot vote on their own comment: {}".format(
+                        operation_name, remote_addr
+                    )
+                    logger.debug("Comments.vote(id=%s): %s", id, message)
+                    return {"likes": likes, "dislikes": dislikes, "message": message}
+                elif old_vote_type == new_vote_type:
+                    message = "{} denied because the same vote has already been registered for this remote address: {}".format(
+                        operation_name, remote_addr
+                    )
+                    logger.debug("Comments.vote(id=%s): %s", id, message)
+                    return {"likes": likes, "dislikes": dislikes, "message": message}
+                else:
+                    if old_vote_type == 1:
+                        likes -= 1
+                    else:
+                        dislikes -= 1
+
+                    if new_vote_type == 1:
+                        likes += 1
+                    else:
+                        dislikes += 1
+
+                    voters_dict[remote_addr] = new_vote_type
+                    logger.debug(
+                        "Comments.vote(id=%s): Vote changed from %s to %s for remote address: %s",
+                        id, "like" if old_vote_type == 1 else "dislike",
+                        "like" if new_vote_type == 1 else "dislike",
+                        remote_addr
+                    )
+            else:
+                if new_vote_type == 1:
+                    likes += 1
+                else:
+                    dislikes += 1
+
+                voters_dict[remote_addr] = new_vote_type
+                logger.debug(
+                    "Comments.vote(id=%s): New %s registered for remote address: %s",
+                    id, "like" if new_vote_type == 1 else "dislike", remote_addr
+                )
+
+            self.db.execute(
+                [
+                    "UPDATE comments SET",
+                    "    likes = ?,",
+                    "    dislikes = ?,",
+                    "    voters = ?",
+                    "WHERE id=?;",
+                ],
+                (likes, dislikes, self._serialize_voters(voters_dict), id),
             )
-            logger.debug("Comments.vote(id=%s): %s", id, message)
-            return {"likes": likes, "dislikes": dislikes, "message": message}
+        else:
+            if remote_addr in bf:
+                message = "{} denied because this remote address has already voted: {}".format(
+                    operation_name, remote_addr
+                )
+                logger.debug("Comments.vote(id=%s): %s", id, message)
+                return {"likes": likes, "dislikes": dislikes, "message": message}
 
-        bf.add(remote_addr)
-        self.db.execute(
-            [
-                "UPDATE comments SET",
-                "    likes = likes + 1," if upvote else "dislikes = dislikes + 1,",
-                "    voters = ?WHERE id=?;",
-            ],
-            (memoryview(bf.array), id),
-        )
+            bf.add(remote_addr)
 
-        if upvote:
-            return {"likes": likes + 1, "dislikes": dislikes}
-        return {"likes": likes, "dislikes": dislikes + 1}
+            if new_vote_type == 1:
+                likes += 1
+            else:
+                dislikes += 1
+
+            logger.debug(
+                "Comments.vote(id=%s): New %s registered for remote address: %s (old Bloomfilter format)",
+                id, "like" if new_vote_type == 1 else "dislike", remote_addr
+            )
+
+            self.db.execute(
+                [
+                    "UPDATE comments SET",
+                    "    likes = ?,",
+                    "    dislikes = ?,",
+                    "    voters = ?",
+                    "WHERE id=?;",
+                ],
+                (likes, dislikes, self._serialize_bloomfilter(bf), id),
+            )
+
+        return {"likes": likes, "dislikes": dislikes}
 
     def reply_count(self, url, mode=5):
         """

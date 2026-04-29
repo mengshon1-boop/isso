@@ -82,3 +82,144 @@ class TestVote(unittest.TestCase):
         self.assertEqual(rv.status_code, 200)
         self.assertEqual(loads(rv.data)["likes"], 0)
         self.assertEqual(loads(rv.data)["dislikes"], 1)
+
+    def testDuplicateLikeDenied(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+        client = self.makeClient("1.2.3.4")
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 1)
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertIn("message", loads(rv.data))
+
+    def testDuplicateDislikeDenied(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+        client = self.makeClient("1.2.3.4")
+
+        rv = client.post("/id/1/dislike")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["dislikes"], 1)
+
+        rv = client.post("/id/1/dislike")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["dislikes"], 1)
+        self.assertIn("message", loads(rv.data))
+
+    def testChangeVoteFromLikeToDislike(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+        client = self.makeClient("1.2.3.4")
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+        rv = client.post("/id/1/dislike")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 1)
+
+    def testChangeVoteFromDislikeToLike(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+        client = self.makeClient("1.2.3.4")
+
+        rv = client.post("/id/1/dislike")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 1)
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+    def testVoteOnDeletedCommentDenied(self):
+        author = self.makeClient("127.0.0.1")
+        author.post("/new?uri=test", data=json.dumps({"text": "..."}))
+
+        self.makeClient("192.168.1.2").post("/new?uri=test", data=json.dumps({"text": "reply", "parent": 1}))
+
+        rv = author.delete("/id/1")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["mode"], 4)
+
+        rv = self.makeClient("1.2.3.4").post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+        self.assertIn("message", loads(rv.data))
+
+        rv = self.makeClient("1.2.3.4").post("/id/1/dislike")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+        self.assertIn("message", loads(rv.data))
+
+    def testVoteOnPendingCommentDenied(self):
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+        conf.set("moderation", "enabled", "true")
+
+        class App(Isso, core.Mixin):
+            pass
+
+        app = App(conf)
+        app.wsgi_app = FakeIP(app.wsgi_app, "127.0.0.1")
+        author = JSONClient(app, Response)
+
+        author.post("/new?uri=test", data=json.dumps({"text": "..."}))
+
+        rv = self.makeClient("1.2.3.4").post("/id/1/like")
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+        self.assertIn("message", loads(rv.data))
+
+    def testSelfDislike(self):
+        bob = self.makeClient("127.0.0.1")
+        bob.post("/new?uri=test", data=json.dumps({"text": "..."}))
+        rv = bob.post("/id/1/dislike")
+
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+    def testMultipleVotesFromDifferentIPs(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+
+        for num in range(5):
+            rv = self.makeClient("1.2.%i.0" % num).post("/id/1/like")
+            self.assertEqual(rv.status_code, 200)
+            self.assertEqual(loads(rv.data)["likes"], num + 1)
+            self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+        for num in range(5, 10):
+            rv = self.makeClient("1.2.%i.0" % num).post("/id/1/dislike")
+            self.assertEqual(rv.status_code, 200)
+            self.assertEqual(loads(rv.data)["likes"], 5)
+            self.assertEqual(loads(rv.data)["dislikes"], num - 4)
+
+    def testChangeVoteMultipleTimes(self):
+        self.makeClient("127.0.0.1").post("/new?uri=test", data=json.dumps({"text": "..."}))
+        client = self.makeClient("1.2.3.4")
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+        rv = client.post("/id/1/dislike")
+        self.assertEqual(loads(rv.data)["likes"], 0)
+        self.assertEqual(loads(rv.data)["dislikes"], 1)
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertEqual(loads(rv.data)["dislikes"], 0)
+
+        rv = client.post("/id/1/like")
+        self.assertEqual(loads(rv.data)["likes"], 1)
+        self.assertIn("message", loads(rv.data))
