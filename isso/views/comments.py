@@ -808,6 +808,8 @@ class API(object):
         if action == "activate":
             if item["mode"] == 1:
                 return Response("Already activated", 200)
+            if item["mode"] == 4:
+                return Response("Comment has been deleted", 200)
             with self.isso.lock:
                 self.comments.activate(id)
             self.signal("comments.activate", thread, item)
@@ -836,6 +838,8 @@ class API(object):
             self.signal("comments.edit", rv)
             return JSON(rv, 200)
         else:
+            if item["mode"] == 4:
+                return Response("Already deleted", 200)
             with self.isso.lock:
                 self.comments.delete(id)
             self.cache.delete("hash", (item["email"] or item["remote_addr"]).encode("utf-8"))
