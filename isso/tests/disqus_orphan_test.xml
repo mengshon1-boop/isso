@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<disqus xmlns="http://disqus.com"
+        xmlns:dsq="http://disqus.com/disqus-internals"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://disqus.com/api/schemas/1.0/disqus.xsd
+                            http://disqus.com/api/schemas/1.0/internals.xsd"
+>
+    <thread dsq:id="1">
+      <id>test-thread</id>
+      <link>http://example.org/test/</link>
+      <title>Test Thread</title>
+    </thread>
+
+    <post dsq:id="100">
+        <message><![CDATA[<p>Parent comment that exists</p>]]></message>
+        <createdAt>2023-01-01T10:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>parent@example.com</email>
+            <name>Parent Author</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="1" />
+    </post>
+
+    <post dsq:id="101">
+        <message><![CDATA[<p>Child comment with valid parent</p>]]></message>
+        <createdAt>2023-01-01T11:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>child1@example.com</email>
+            <name>Child One</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="1" />
+        <parent dsq:id="100" />
+    </post>
+
+    <post dsq:id="102">
+        <message><![CDATA[<p>Orphan comment - parent does not exist</p>]]></message>
+        <createdAt>2023-01-01T12:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>orphan@example.com</email>
+            <name>Orphan Author</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="1" />
+        <parent dsq:id="9999" />
+    </post>
+
+  </disqus>

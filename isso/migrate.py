@@ -59,10 +59,22 @@ class Disqus(object):
     def __init__(self, db, xmlfile, empty_id=False):
         self.threads = set([])
         self.comments = set([])
+        self.orphans = set([])
 
         self.db = db
         self.xmlfile = xmlfile
         self.empty_id = empty_id
+
+    def _comment_exists(self, path, item):
+        rv = self.db.execute(
+            [
+                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
+                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
+                "AND comments.created = ? AND comments.text = ?",
+            ],
+            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
+        ).fetchone()
+        return rv is not None
 
     def insert(self, thread, posts):
         path = urlparse(thread.find("%slink" % Disqus.ns).text).path
@@ -72,13 +84,60 @@ class Disqus(object):
             thread_title = thread.find(Disqus.ns + "title").text or ""
             self.db.threads.new(path, thread_title.strip())
 
-        for item in sorted(posts, key=lambda k: k["created"]):
-            dsq_id = item.pop("dsq:id")
-            item["parent"] = remap.get(item.pop("dsq:parent", None))
-            rv = self.db.comments.add(path, item)
-            remap[dsq_id] = rv["id"]
+        all_dsq_ids = set(post["dsq:id"] for post in posts)
+        posts_by_id = {post["dsq:id"]: post for post in posts}
 
-        self.comments.update(set(remap.keys()))
+        remaining = posts[:]
+        remaining.sort(key=lambda k: k["created"])
+
+        while remaining:
+            for i, item in enumerate(remaining):
+                dsq_id = item["dsq:id"]
+                dsq_parent = item.get("dsq:parent")
+
+                parent_resolved = False
+                if dsq_parent is not None:
+                    if dsq_parent in remap:
+                        item["parent"] = remap[dsq_parent]
+                        parent_resolved = True
+                    elif dsq_parent in all_dsq_ids:
+                        continue
+                    else:
+                        item["parent"] = None
+                        parent_resolved = True
+
+                if self._comment_exists(path, item):
+                    logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
+                    if dsq_parent is not None and dsq_parent not in remap and dsq_parent in all_dsq_ids:
+                        pass
+                    else:
+                        remap[dsq_id] = None
+                        remaining.pop(i)
+                        break
+
+                insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
+                rv = self.db.comments.add(path, insert_item)
+                remap[dsq_id] = rv["id"]
+                remaining.pop(i)
+                break
+            else:
+                for item in remaining:
+                    dsq_id = item["dsq:id"]
+                    dsq_parent = item.get("dsq:parent")
+
+                    if self._comment_exists(path, item):
+                        logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
+                        remap[dsq_id] = None
+                        continue
+
+                    insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
+                    insert_item["parent"] = None
+                    rv = self.db.comments.add(path, insert_item)
+                    remap[dsq_id] = rv["id"]
+
+                break
+
+        self.comments.update(set(k for k, v in remap.items() if v is not None))
 
     def migrate(self):
         tree = ElementTree.parse(self.xmlfile)
@@ -127,7 +186,9 @@ class Disqus(object):
 
         progress.finish("{0} threads, {1} comments".format(len(self.threads), len(self.comments)))
 
-        orphans = set(map(lambda e: e.attrib.get(Disqus.internals + "id"), tree.findall(Disqus.ns + "post"))) - self.comments
+        all_post_ids = set(map(lambda e: e.attrib.get(Disqus.internals + "id"), tree.findall(Disqus.ns + "post")))
+        orphans = (all_post_ids - self.comments) | self.orphans
+
         if orphans and not self.threads:
             print("Isso couldn't import any thread, try again with --empty-id")
         elif orphans:
@@ -157,6 +218,7 @@ class WordPress(object):
         self.db = db
         self.xmlfile = xmlfile
         self.count = 0
+        self.orphans = set([])
 
         for line in io.open(xmlfile, encoding="utf-8"):
             m = WordPress.detect(line)
@@ -166,6 +228,17 @@ class WordPress(object):
         else:
             logger.warning("No WXR namespace found, assuming 1.0")
 
+    def _comment_exists(self, path, item):
+        rv = self.db.execute(
+            [
+                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
+                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
+                "AND comments.created = ? AND comments.text = ?",
+            ],
+            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
+        ).fetchone()
+        return rv is not None
+
     def insert(self, thread):
         url = urlparse(thread.find("link").text)
         path = url.path
@@ -173,32 +246,61 @@ class WordPress(object):
         if url.query:
             path += "?" + url.query
 
-        self.db.threads.new(path, thread.find("title").text.strip())
+        if path not in self.db.threads:
+            self.db.threads.new(path, thread.find("title").text.strip())
 
         comments = list(map(self.Comment, thread.findall(self.ns + "comment")))
         comments.sort(key=lambda k: k["id"])
 
         remap = {}
-        ids = set(c["id"] for c in comments)
-
-        self.count += len(ids)
+        all_wp_ids = set(c["id"] for c in comments)
+        imported_count = 0
 
         while comments:
             for i, item in enumerate(comments):
-                if item["parent"] in ids:
-                    continue
+                wp_id = item["id"]
+                wp_parent = item.get("parent")
 
-                item["parent"] = remap.get(item["parent"], None)
-                rv = self.db.comments.add(path, item)
-                remap[item["id"]] = rv["id"]
+                if wp_parent is not None and wp_parent != 0:
+                    if wp_parent in remap:
+                        item["parent"] = remap[wp_parent]
+                    elif wp_parent in all_wp_ids:
+                        continue
+                    else:
+                        item["parent"] = None
 
-                ids.remove(item["id"])
+                if self._comment_exists(path, item):
+                    logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
+                    remap[wp_id] = None
+                    comments.pop(i)
+                    break
+
+                insert_item = {k: v for k, v in item.items() if k != "id"}
+                rv = self.db.comments.add(path, insert_item)
+                remap[wp_id] = rv["id"]
+                imported_count += 1
+
                 comments.pop(i)
-
                 break
             else:
-                # should never happen, but... it's WordPress.
-                return
+                for item in comments:
+                    wp_id = item["id"]
+                    wp_parent = item.get("parent")
+
+                    if self._comment_exists(path, item):
+                        logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
+                        remap[wp_id] = None
+                        continue
+
+                    insert_item = {k: v for k, v in item.items() if k != "id"}
+                    insert_item["parent"] = None
+                    rv = self.db.comments.add(path, insert_item)
+                    remap[wp_id] = rv["id"]
+                    imported_count += 1
+
+                break
+
+        self.count += imported_count
 
     def migrate(self):
         tree = ElementTree.parse(self.xmlfile)
@@ -271,17 +373,39 @@ class Generic(object):
         self.json_file = json_file
         self.count = 0
 
+    def _comment_exists(self, path, item):
+        rv = self.db.execute(
+            [
+                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
+                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
+                "AND comments.created = ? AND comments.text = ?",
+            ],
+            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
+        ).fetchone()
+        return rv is not None
+
     def insert(self, thread):
         """Process a thread and insert its comments in the DB."""
         thread_id = thread["id"]
         title = thread["title"]
-        self.db.threads.new(thread_id, title)
+
+        if thread_id not in self.db.threads:
+            self.db.threads.new(thread_id, title)
 
         comments = list(map(self._build_comment, thread["comments"]))
         comments.sort(key=lambda comment: comment["id"])
-        self.count += len(comments)
+        imported_count = 0
+
         for comment in comments:
-            self.db.comments.add(thread_id, comment)
+            if self._comment_exists(thread_id, comment):
+                logger.debug("Skipping duplicate comment (Generic ID: %s)", comment.get("id"))
+                continue
+
+            insert_item = {k: v for k, v in comment.items() if k != "id"}
+            self.db.comments.add(thread_id, insert_item)
+            imported_count += 1
+
+        self.count += imported_count
 
     def migrate(self):
         """Process the input file and fill the DB."""

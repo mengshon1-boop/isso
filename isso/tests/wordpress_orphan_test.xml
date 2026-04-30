@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:content="http://purl.org/rss/1.0/modules/content/"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:wp="http://wordpress.org/export/1.0/">
+    <channel>
+        <item>
+            <title>Test Post</title>
+            <link>http://example.tld/test/</link>
+            <pubDate>Mon, 01 Jan 2024 10:00:00 +0000</pubDate>
+            <dc:creator><![CDATA[TestAuthor]]></dc:creator>
+            <wp:post_id>1</wp:post_id>
+            <wp:post_name>test</wp:post_name>
+            <wp:status>publish</wp:status>
+            <wp:post_type>post</wp:post_type>
+
+            <wp:comment>
+                <wp:comment_id>100</wp:comment_id>
+                <wp:comment_author><![CDATA[Parent Author]]></wp:comment_author>
+                <wp:comment_author_email>parent@example.com</wp:comment_author_email>
+                <wp:comment_author_url>http://example.com</wp:comment_author_url>
+                <wp:comment_author_IP>127.0.0.1</wp:comment_author_IP>
+                <wp:comment_date>2024-01-01 10:00:00</wp:comment_date>
+                <wp:comment_date_gmt>2024-01-01 10:00:00</wp:comment_date_gmt>
+                <wp:comment_content><![CDATA[Parent comment that exists]]></wp:comment_content>
+                <wp:comment_approved>1</wp:comment_approved>
+                <wp:comment_type></wp:comment_type>
+                <wp:comment_parent>0</wp:comment_parent>
+                <wp:comment_user_id>0</wp:comment_user_id>
+            </wp:comment>
+
+            <wp:comment>
+                <wp:comment_id>101</wp:comment_id>
+                <wp:comment_author><![CDATA[Child One]]></wp:comment_author>
+                <wp:comment_author_email>child1@example.com</wp:comment_author_email>
+                <wp:comment_author_url></wp:comment_author_url>
+                <wp:comment_author_IP>127.0.0.1</wp:comment_author_IP>
+                <wp:comment_date>2024-01-01 11:00:00</wp:comment_date>
+                <wp:comment_date_gmt>2024-01-01 11:00:00</wp:comment_date_gmt>
+                <wp:comment_content><![CDATA[Child comment with valid parent]]></wp:comment_content>
+                <wp:comment_approved>1</wp:comment_approved>
+                <wp:comment_type></wp:comment_type>
+                <wp:comment_parent>100</wp:comment_parent>
+                <wp:comment_user_id>0</wp:comment_user_id>
+            </wp:comment>
+
+            <wp:comment>
+                <wp:comment_id>102</wp:comment_id>
+                <wp:comment_author><![CDATA[Orphan Author]]></wp:comment_author>
+                <wp:comment_author_email>orphan@example.com</wp:comment_author_email>
+                <wp:comment_author_url></wp:comment_author_url>
+                <wp:comment_author_IP>127.0.0.1</wp:comment_author_IP>
+                <wp:comment_date>2024-01-01 12:00:00</wp:comment_date>
+                <wp:comment_date_gmt>2024-01-01 12:00:00</wp:comment_date_gmt>
+                <wp:comment_content><![CDATA[Orphan comment - parent does not exist]]></wp:comment_content>
+                <wp:comment_approved>1</wp:comment_approved>
+                <wp:comment_type></wp:comment_type>
+                <wp:comment_parent>9999</wp:comment_parent>
+                <wp:comment_user_id>0</wp:comment_user_id>
+            </wp:comment>
+        </item>
+    </channel>
+</rss>
