@@ -42,7 +42,15 @@ class TestComments(unittest.TestCase):
         self.delete = self.client.delete
 
     def tearDown(self):
-        os.unlink(self.path)
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(self.path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
 
     def testGet(self):
         self.post("/new?uri=%2Fpath%2F", data=json.dumps({"text": "Lorem ipsum ..."}))
@@ -682,7 +690,15 @@ class TestHostDependent(unittest.TestCase):
         self.post = self.client.post
 
     def tearDown(self):
-        os.unlink(self.path)
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(self.path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
 
     def testSecureCookieNoConf(self):
         self.app.wsgi_app = FakeHost(self.app.wsgi_app, "isso-dev.local", "https")
@@ -742,7 +758,15 @@ class TestModeratedComments(unittest.TestCase):
         self.client = JSONClient(self.app, Response)
 
     def tearDown(self):
-        os.unlink(self.path)
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(self.path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
 
     def testAddComment(self):
         rv = self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))
@@ -862,7 +886,15 @@ class TestUnsubscribe(unittest.TestCase):
         self.assertEqual(rv.status_code, 202)
 
     def tearDown(self):
-        os.unlink(self.path)
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(self.path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
 
     def testUnsubscribe(self):
         id_ = 1
