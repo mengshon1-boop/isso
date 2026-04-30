@@ -1006,6 +1006,55 @@ class TestCommentCounts(unittest.TestCase):
         fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
         self.assertEqual(fetch_data["total_replies"], 1)
 
+    def testSoftDeletedParentDetailed(self):
+        client = JSONClient(self.app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Visible Root"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "To be soft deleted root"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Child of soft deleted", "parent": 2}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Another child of soft deleted", "parent": 2}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Grandchild", "parent": 3}))
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 5)
+
+        visible_roots = [c for c in fetch_data["replies"] if c["mode"] == 1]
+        self.assertEqual(len(visible_roots), 2)
+
+        client.delete("/id/2")
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 4)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 4)
+
+        deleted_parent = None
+        for c in fetch_data["replies"]:
+            if c["id"] == 2:
+                deleted_parent = c
+                break
+
+        self.assertIsNotNone(deleted_parent)
+        self.assertEqual(deleted_parent["mode"], 4)
+        self.assertGreaterEqual(deleted_parent["total_replies"], 0)
+        self.assertGreaterEqual(deleted_parent["hidden_replies"], 0)
+
+        soft_deleted_count = len([c for c in fetch_data["replies"] if c["mode"] == 4])
+        self.assertEqual(soft_deleted_count, 1)
+
+        visible_count = len([c for c in fetch_data["replies"] if c["mode"] == 1])
+        self.assertEqual(visible_count, 1)
+
+        self.assertEqual(fetch_data["hidden_replies"], 0)
+        for c in fetch_data["replies"]:
+            self.assertGreaterEqual(c.get("hidden_replies", 0), 0)
+            self.assertGreaterEqual(c.get("total_replies", 0), 0)
+
+        child_comments = deleted_parent["replies"]
+        visible_children = [c for c in child_comments if c["mode"] == 1]
+        self.assertGreater(len(visible_children), 0)
+
     def testHardDeletedCommentNotCounted(self):
         client = JSONClient(self.app, Response)
 

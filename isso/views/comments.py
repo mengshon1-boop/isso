@@ -1004,14 +1004,14 @@ class API(object):
         except ValueError:
             return BadRequest("nested_limit should be integer")
 
+        visible_count_in_list = len([c for c in root_list if c["mode"] == 1])
         rv = {
             "id": root_id,
             "total_replies": total_replies,
-            "hidden_replies": reply_counts_visible[root_id] - len([c for c in root_list if c["mode"] == 1]) - args["offset"],
+            "hidden_replies": max(0, reply_counts_visible[root_id] - visible_count_in_list - args["offset"]),
             "replies": self._process_fetched_list(root_list, plain),
             "config": self.public_conf,
         }
-        # We are only checking for one level deep comments
         if root_id is None:
             for comment in rv["replies"]:
                 if comment["id"] in reply_counts_visible:
@@ -1020,7 +1020,6 @@ class API(object):
                         if nested_limit > 0:
                             args["parent"] = comment["id"]
                             args["limit"] = nested_limit
-                            # Reset offset to 0 for nested comments to ensure correct pagination
                             args["offset"] = 0
                             replies = list(self.comments.fetch(**args))
                         else:
@@ -1032,7 +1031,8 @@ class API(object):
                     comment["total_replies"] = 0
                     replies = []
 
-                comment["hidden_replies"] = comment["total_replies"] - len([c for c in replies if c["mode"] == 1])
+                visible_replies_in_list = len([c for c in replies if c["mode"] == 1])
+                comment["hidden_replies"] = max(0, comment["total_replies"] - visible_replies_in_list)
                 comment["replies"] = self._process_fetched_list(replies, plain)
 
         return JSON(rv, 200)
