@@ -19,6 +19,32 @@ from isso.utils import anonymize
 logger = logging.getLogger("isso")
 
 
+def _comment_exists(db, path, comment):
+    """Check if a comment already exists in the database based on key fields.
+    Used for deduplication during import.
+    """
+    author = comment.get("author")
+    email = comment.get("email", "")
+    created = comment.get("created")
+    text = comment.get("text", "")
+
+    rv = db.execute(
+        [
+            "SELECT comments.id FROM comments INNER JOIN threads",
+            "ON comments.tid = threads.id",
+            "WHERE threads.uri = ?",
+            "AND comments.author IS ?",
+            "AND comments.email = ?",
+            "AND comments.created = ?",
+            "AND comments.text = ?",
+            "LIMIT 1;",
+        ],
+        (path, author, email, created, text),
+    ).fetchone()
+
+    return rv is not None
+
+
 def strip(val):
     if isinstance(val, (str,)):
         return val.strip()
