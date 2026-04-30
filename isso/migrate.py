@@ -65,79 +65,76 @@ class Disqus(object):
         self.xmlfile = xmlfile
         self.empty_id = empty_id
 
-    def _comment_exists(self, path, item):
-        rv = self.db.execute(
-            [
-                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
-                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
-                "AND comments.created = ? AND comments.text = ?",
-            ],
-            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
-        ).fetchone()
-        return rv is not None
+    def _get_existing_mappings(self, path):
+        return self.db.get_all_import_mappings("disqus", path)
+
+    def _save_mapping(self, external_id, internal_id, path):
+        self.db.save_import_mapping("disqus", external_id, internal_id, path)
+
+    def _comment_exists_by_external_id(self, external_id, path):
+        return self.db.get_import_mapping("disqus", external_id, path) is not None
 
     def insert(self, thread, posts):
         path = urlparse(thread.find("%slink" % Disqus.ns).text).path
-        remap = dict()
 
         if path not in self.db.threads:
             thread_title = thread.find(Disqus.ns + "title").text or ""
             self.db.threads.new(path, thread_title.strip())
 
+        existing_mappings = self._get_existing_mappings(path)
+
         all_dsq_ids = set(post["dsq:id"] for post in posts)
-        posts_by_id = {post["dsq:id"]: post for post in posts}
+        all_available_parents = all_dsq_ids | set(existing_mappings.keys())
 
         remaining = posts[:]
         remaining.sort(key=lambda k: k["created"])
 
+        remap = dict(existing_mappings)
+        imported_in_batch = set()
+
         while remaining:
+            made_progress = False
+
             for i, item in enumerate(remaining):
                 dsq_id = item["dsq:id"]
                 dsq_parent = item.get("dsq:parent")
 
-                parent_resolved = False
+                if dsq_id in existing_mappings:
+                    remap[dsq_id] = existing_mappings[dsq_id]
+                    remaining.pop(i)
+                    made_progress = True
+                    break
+
                 if dsq_parent is not None:
                     if dsq_parent in remap:
                         item["parent"] = remap[dsq_parent]
-                        parent_resolved = True
-                    elif dsq_parent in all_dsq_ids:
+                    elif dsq_parent in all_available_parents:
                         continue
                     else:
-                        item["parent"] = None
-                        parent_resolved = True
-
-                if self._comment_exists(path, item):
-                    logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
-                    if dsq_parent is not None and dsq_parent not in remap and dsq_parent in all_dsq_ids:
-                        pass
-                    else:
-                        remap[dsq_id] = None
+                        self.orphans.add(dsq_id)
                         remaining.pop(i)
+                        made_progress = True
                         break
 
                 insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
                 rv = self.db.comments.add(path, insert_item)
-                remap[dsq_id] = rv["id"]
+                internal_id = rv["id"]
+
+                remap[dsq_id] = internal_id
+                imported_in_batch.add(dsq_id)
+                self._save_mapping(dsq_id, internal_id, path)
+
                 remaining.pop(i)
+                made_progress = True
                 break
-            else:
+
+            if not made_progress:
                 for item in remaining:
                     dsq_id = item["dsq:id"]
-                    dsq_parent = item.get("dsq:parent")
-
-                    if self._comment_exists(path, item):
-                        logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
-                        remap[dsq_id] = None
-                        continue
-
-                    insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
-                    insert_item["parent"] = None
-                    rv = self.db.comments.add(path, insert_item)
-                    remap[dsq_id] = rv["id"]
-
+                    self.orphans.add(dsq_id)
                 break
 
-        self.comments.update(set(k for k, v in remap.items() if v is not None))
+        self.comments.update(imported_in_batch)
 
     def migrate(self):
         tree = ElementTree.parse(self.xmlfile)
@@ -228,16 +225,11 @@ class WordPress(object):
         else:
             logger.warning("No WXR namespace found, assuming 1.0")
 
-    def _comment_exists(self, path, item):
-        rv = self.db.execute(
-            [
-                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
-                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
-                "AND comments.created = ? AND comments.text = ?",
-            ],
-            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
-        ).fetchone()
-        return rv is not None
+    def _get_existing_mappings(self, path):
+        return self.db.get_all_import_mappings("wordpress", path)
+
+    def _save_mapping(self, external_id, internal_id, path):
+        self.db.save_import_mapping("wordpress", external_id, internal_id, path)
 
     def insert(self, thread):
         url = urlparse(thread.find("link").text)
@@ -252,52 +244,55 @@ class WordPress(object):
         comments = list(map(self.Comment, thread.findall(self.ns + "comment")))
         comments.sort(key=lambda k: k["id"])
 
-        remap = {}
-        all_wp_ids = set(c["id"] for c in comments)
+        existing_mappings = self._get_existing_mappings(path)
+
+        all_wp_ids = set(str(c["id"]) for c in comments)
+        all_available_parents = all_wp_ids | set(existing_mappings.keys())
+
+        remap = dict(existing_mappings)
         imported_count = 0
 
         while comments:
+            made_progress = False
+
             for i, item in enumerate(comments):
-                wp_id = item["id"]
+                wp_id = str(item["id"])
                 wp_parent = item.get("parent")
 
+                if wp_id in existing_mappings:
+                    remap[wp_id] = existing_mappings[wp_id]
+                    comments.pop(i)
+                    made_progress = True
+                    break
+
                 if wp_parent is not None and wp_parent != 0:
-                    if wp_parent in remap:
-                        item["parent"] = remap[wp_parent]
-                    elif wp_parent in all_wp_ids:
+                    wp_parent_str = str(wp_parent)
+                    if wp_parent_str in remap:
+                        item["parent"] = remap[wp_parent_str]
+                    elif wp_parent_str in all_available_parents:
                         continue
                     else:
-                        item["parent"] = None
-
-                if self._comment_exists(path, item):
-                    logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
-                    remap[wp_id] = None
-                    comments.pop(i)
-                    break
+                        self.orphans.add(wp_id)
+                        comments.pop(i)
+                        made_progress = True
+                        break
 
                 insert_item = {k: v for k, v in item.items() if k != "id"}
                 rv = self.db.comments.add(path, insert_item)
-                remap[wp_id] = rv["id"]
+                internal_id = rv["id"]
+
+                remap[wp_id] = internal_id
                 imported_count += 1
+                self._save_mapping(wp_id, internal_id, path)
 
                 comments.pop(i)
+                made_progress = True
                 break
-            else:
+
+            if not made_progress:
                 for item in comments:
-                    wp_id = item["id"]
-                    wp_parent = item.get("parent")
-
-                    if self._comment_exists(path, item):
-                        logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
-                        remap[wp_id] = None
-                        continue
-
-                    insert_item = {k: v for k, v in item.items() if k != "id"}
-                    insert_item["parent"] = None
-                    rv = self.db.comments.add(path, insert_item)
-                    remap[wp_id] = rv["id"]
-                    imported_count += 1
-
+                    wp_id = str(item["id"])
+                    self.orphans.add(wp_id)
                 break
 
         self.count += imported_count
@@ -372,17 +367,13 @@ class Generic(object):
         self.db = db
         self.json_file = json_file
         self.count = 0
+        self.orphans = set([])
 
-    def _comment_exists(self, path, item):
-        rv = self.db.execute(
-            [
-                "SELECT comments.id FROM comments INNER JOIN threads ON comments.tid = threads.id",
-                "WHERE threads.uri = ? AND comments.author = ? AND comments.email = ?",
-                "AND comments.created = ? AND comments.text = ?",
-            ],
-            (path, item.get("author"), item.get("email", ""), item.get("created"), item.get("text", "")),
-        ).fetchone()
-        return rv is not None
+    def _get_existing_mappings(self, path):
+        return self.db.get_all_import_mappings("generic", path)
+
+    def _save_mapping(self, external_id, internal_id, path):
+        self.db.save_import_mapping("generic", external_id, internal_id, path)
 
     def insert(self, thread):
         """Process a thread and insert its comments in the DB."""
@@ -394,16 +385,57 @@ class Generic(object):
 
         comments = list(map(self._build_comment, thread["comments"]))
         comments.sort(key=lambda comment: comment["id"])
+
+        existing_mappings = self._get_existing_mappings(thread_id)
+
+        all_generic_ids = set(str(c["id"]) for c in comments)
+        all_available_parents = all_generic_ids | set(existing_mappings.keys())
+
+        remap = dict(existing_mappings)
         imported_count = 0
 
-        for comment in comments:
-            if self._comment_exists(thread_id, comment):
-                logger.debug("Skipping duplicate comment (Generic ID: %s)", comment.get("id"))
-                continue
+        while comments:
+            made_progress = False
 
-            insert_item = {k: v for k, v in comment.items() if k != "id"}
-            self.db.comments.add(thread_id, insert_item)
-            imported_count += 1
+            for i, item in enumerate(comments):
+                generic_id = str(item["id"])
+                generic_parent = item.get("parent")
+
+                if generic_id in existing_mappings:
+                    remap[generic_id] = existing_mappings[generic_id]
+                    comments.pop(i)
+                    made_progress = True
+                    break
+
+                if generic_parent is not None and generic_parent != 0:
+                    generic_parent_str = str(generic_parent)
+                    if generic_parent_str in remap:
+                        item["parent"] = remap[generic_parent_str]
+                    elif generic_parent_str in all_available_parents:
+                        continue
+                    else:
+                        self.orphans.add(generic_id)
+                        comments.pop(i)
+                        made_progress = True
+                        break
+
+                insert_item = {k: v for k, v in item.items() if k != "id"}
+                rv = self.db.comments.add(thread_id, insert_item)
+                internal_id = rv["id"]
+
+                remap[generic_id] = internal_id
+                imported_count += 1
+                self._save_mapping(generic_id, internal_id, thread_id)
+
+                comments.pop(i)
+                made_progress = True
+                break
+
+            if not made_progress:
+                for item in comments:
+                    generic_id = str(item["id"])
+                    self.orphans.add(generic_id)
+                break
 
         self.count += imported_count
 
