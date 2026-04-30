@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<disqus xmlns="http://disqus.com"
+        xmlns:dsq="http://disqus.com/disqus-internals"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://disqus.com/api/schemas/1.0/disqus.xsd
+                            http://disqus.com/api/schemas/1.0/internals.xsd"
+>
+    <thread dsq:id="100">
+      <id>incremental-test</id>
+      <link>http://example.org/incremental/</link>
+      <title>Incremental Import Test</title>
+    </thread>
+
+    <post dsq:id="1001">
+        <message><![CDATA[<p>First comment in batch 1</p>]]></message>
+        <createdAt>2023-01-01T10:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>author1@example.com</email>
+            <name>Author One</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="100" />
+    </post>
+
+    <post dsq:id="1002">
+        <message><![CDATA[<p>Second comment in batch 1 - child of 1001</p>]]></message>
+        <createdAt>2023-01-01T11:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>author2@example.com</email>
+            <name>Author Two</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="100" />
+        <parent dsq:id="1001" />
+    </post>
+
+    <post dsq:id="1003">
+        <message><![CDATA[<p>New comment in batch 2</p>]]></message>
+        <createdAt>2023-01-02T10:00:00Z</createdAt>
+        <isDeleted>false</isDeleted>
+        <isSpam>false</isSpam>
+        <author>
+            <email>author3@example.com</email>
+            <name>Author Three</name>
+        </author>
+        <ipAddress>127.0.0.1</ipAddress>
+        <thread dsq:id="100" />
+    </post>
+
+  </disqus>

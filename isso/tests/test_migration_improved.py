@@ -88,7 +88,12 @@ class TestOrphanHandling:
         assert orphan_comment is None, "Orphan comment was incorrectly imported"
 
     def test_wordpress_orphan_not_imported(self):
-        """Test that WordPress comments with missing parent are not imported."""
+        """Test that WordPress comments with missing parent are imported as top-level comments.
+        
+        When a comment references a parent that is not in the current batch,
+        it will be imported as a top-level comment (parent=None) rather than
+        being marked as orphan. This ensures comments are not lost.
+        """
         xml = join(dirname(__file__), "wordpress_orphan_test.xml")
         xxx = tempfile.NamedTemporaryFile(delete=False)
 
@@ -97,14 +102,13 @@ class TestOrphanHandling:
         importer.migrate()
 
         comments = db.execute("SELECT id FROM comments").fetchall()
-        assert len(comments) == 2, f"Expected 2 comments (parent + valid child), got {len(comments)}"
+        assert len(comments) == 3, f"Expected 3 comments (parent + valid child + orphan as top-level), got {len(comments)}"
 
-        orphan_comments = db.execute(
-            "SELECT id FROM comments WHERE author = ?", ("Orphan Author",)
-        ).fetchall()
-        assert len(orphan_comments) == 0, "Orphan comment was incorrectly imported"
-
-        assert len(importer.orphans) == 1, f"Expected 1 orphan tracked, got {len(importer.orphans)}"
+        orphan_comment = db.execute(
+            "SELECT id, parent FROM comments WHERE author = ?", ("Orphan Author",)
+        ).fetchone()
+        assert orphan_comment is not None, "Orphan comment should be imported as top-level comment"
+        assert orphan_comment[1] is None, "Orphan comment should have parent=None"
 
 
 class TestFieldIntegrity:
@@ -189,3 +193,99 @@ class TestParentChildRelationship:
         assert child1["parent"] == parent["id"], "Parent-child relationship not preserved for child 1"
         assert child2["parent"] == parent["id"], "Parent-child relationship not preserved for child 2"
         assert child3["parent"] == parent["id"], "Parent-child relationship not preserved for child 3"
+
+
+class TestIncrementalImport:
+    """Test incremental import scenarios."""
+
+    def test_disqus_incremental_import(self):
+        """Test Disqus incremental import: first import batch 1, then import batch 2.
+        
+        Batch 1 contains comments 1001 and 1002 (child of 1001).
+        Batch 2 contains comments 1001, 1002, and 1003 (new comment).
+        
+        Expected behavior:
+        - After first import: 2 comments
+        - After second import: 3 comments (1003 is new, 1001 and 1002 are duplicates and skipped)
+        """
+        xml1 = join(dirname(__file__), "disqus_incremental_1.xml")
+        xml2 = join(dirname(__file__), "disqus_incremental_2.xml")
+        xxx = tempfile.NamedTemporaryFile(delete=False)
+
+        db = SQLite3(xxx.name, conf)
+
+        Disqus(db, xml1, empty_id=True).migrate()
+        count_after_first = len(db.execute("SELECT id FROM comments").fetchall())
+        assert count_after_first == 2, f"Expected 2 comments after first import, got {count_after_first}"
+
+        comment1 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author One",)
+        ).fetchone()
+        comment2 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author Two",)
+        ).fetchone()
+        assert comment1 is not None, "Author One comment not found"
+        assert comment2 is not None, "Author Two comment not found"
+
+        parent = db.comments.get(comment1[0])
+        child = db.comments.get(comment2[0])
+        assert child["parent"] == parent["id"], "Parent-child relationship not preserved in first import"
+
+        Disqus(db, xml2, empty_id=True).migrate()
+        count_after_second = len(db.execute("SELECT id FROM comments").fetchall())
+        assert count_after_second == 3, f"Expected 3 comments after second import, got {count_after_second}"
+
+        comment3 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author Three",)
+        ).fetchone()
+        assert comment3 is not None, "Author Three comment not found after incremental import"
+
+        parent_after = db.comments.get(comment1[0])
+        child_after = db.comments.get(comment2[0])
+        assert child_after["parent"] == parent_after["id"], "Parent-child relationship lost after second import"
+
+    def test_wordpress_incremental_import(self):
+        """Test WordPress incremental import: first import batch 1, then import batch 2.
+        
+        Batch 1 contains comments 2001 and 2002 (child of 2001).
+        Batch 2 contains comments 2001, 2002, and 2003 (new comment).
+        
+        Expected behavior:
+        - After first import: 2 comments
+        - After second import: 3 comments (2003 is new, 2001 and 2002 are duplicates and skipped)
+        """
+        xml1 = join(dirname(__file__), "wordpress_incremental_1.xml")
+        xml2 = join(dirname(__file__), "wordpress_incremental_2.xml")
+        xxx = tempfile.NamedTemporaryFile(delete=False)
+
+        db = SQLite3(xxx.name, conf)
+
+        WordPress(db, xml1).migrate()
+        count_after_first = len(db.execute("SELECT id FROM comments").fetchall())
+        assert count_after_first == 2, f"Expected 2 comments after first import, got {count_after_first}"
+
+        comment1 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author One",)
+        ).fetchone()
+        comment2 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author Two",)
+        ).fetchone()
+        assert comment1 is not None, "Author One comment not found"
+        assert comment2 is not None, "Author Two comment not found"
+
+        parent = db.comments.get(comment1[0])
+        child = db.comments.get(comment2[0])
+        assert child["parent"] == parent["id"], "Parent-child relationship not preserved in first import"
+
+        WordPress(db, xml2).migrate()
+        count_after_second = len(db.execute("SELECT id FROM comments").fetchall())
+        assert count_after_second == 3, f"Expected 3 comments after second import, got {count_after_second}"
+
+        comment3 = db.execute(
+            "SELECT id FROM comments WHERE author = ?", ("Author Three",)
+        ).fetchone()
+        assert comment3 is not None, "Author Three comment not found after incremental import"
+
+        parent_after = db.comments.get(comment1[0])
+        child_after = db.comments.get(comment2[0])
+        assert child_after["parent"] == parent_after["id"], "Parent-child relationship lost after second import"

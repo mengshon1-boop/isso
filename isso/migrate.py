@@ -95,20 +95,25 @@ class Disqus(object):
                 dsq_id = item["dsq:id"]
                 dsq_parent = item.get("dsq:parent")
 
+                parent_resolved = False
                 if dsq_parent is not None:
                     if dsq_parent in remap:
                         item["parent"] = remap[dsq_parent]
+                        parent_resolved = True
                     elif dsq_parent in all_dsq_ids:
                         continue
                     else:
-                        self.orphans.add(dsq_id)
-                        remaining.pop(i)
-                        break
+                        item["parent"] = None
+                        parent_resolved = True
 
                 if self._comment_exists(path, item):
                     logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
-                    remaining.pop(i)
-                    break
+                    if dsq_parent is not None and dsq_parent not in remap and dsq_parent in all_dsq_ids:
+                        pass
+                    else:
+                        remap[dsq_id] = None
+                        remaining.pop(i)
+                        break
 
                 insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
                 rv = self.db.comments.add(path, insert_item)
@@ -117,10 +122,22 @@ class Disqus(object):
                 break
             else:
                 for item in remaining:
-                    self.orphans.add(item["dsq:id"])
+                    dsq_id = item["dsq:id"]
+                    dsq_parent = item.get("dsq:parent")
+
+                    if self._comment_exists(path, item):
+                        logger.debug("Skipping duplicate comment (Disqus ID: %s)", dsq_id)
+                        remap[dsq_id] = None
+                        continue
+
+                    insert_item = {k: v for k, v in item.items() if k not in ("dsq:id", "dsq:parent")}
+                    insert_item["parent"] = None
+                    rv = self.db.comments.add(path, insert_item)
+                    remap[dsq_id] = rv["id"]
+
                 break
 
-        self.comments.update(set(remap.keys()))
+        self.comments.update(set(k for k, v in remap.items() if v is not None))
 
     def migrate(self):
         tree = ElementTree.parse(self.xmlfile)
@@ -250,12 +267,11 @@ class WordPress(object):
                     elif wp_parent in all_wp_ids:
                         continue
                     else:
-                        self.orphans.add(wp_id)
-                        comments.pop(i)
-                        break
+                        item["parent"] = None
 
                 if self._comment_exists(path, item):
                     logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
+                    remap[wp_id] = None
                     comments.pop(i)
                     break
 
@@ -268,7 +284,20 @@ class WordPress(object):
                 break
             else:
                 for item in comments:
-                    self.orphans.add(item["id"])
+                    wp_id = item["id"]
+                    wp_parent = item.get("parent")
+
+                    if self._comment_exists(path, item):
+                        logger.debug("Skipping duplicate comment (WordPress ID: %s)", wp_id)
+                        remap[wp_id] = None
+                        continue
+
+                    insert_item = {k: v for k, v in item.items() if k != "id"}
+                    insert_item["parent"] = None
+                    rv = self.db.comments.add(path, insert_item)
+                    remap[wp_id] = rv["id"]
+                    imported_count += 1
+
                 break
 
         self.count += imported_count
