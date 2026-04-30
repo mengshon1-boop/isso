@@ -406,7 +406,7 @@ class Comments:
             "SELECT comments.parent,count(*)",
             "FROM comments INNER JOIN threads ON",
             "   threads.uri=? AND comments.tid=threads.id AND",
-            "   (? | comments.mode = ?)",
+            "   (? | comments.mode) = ?",
             "GROUP BY comments.parent",
         ]
 

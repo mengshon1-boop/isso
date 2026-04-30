@@ -415,7 +415,7 @@ class TestComments(unittest.TestCase):
         self.assertIn("/path/", self.app.db.threads)
 
         data = loads(client.get("/?uri=%2Fpath%2F").data)
-        self.assertEqual(data["total_replies"], 2)
+        self.assertEqual(data["total_replies"], 1)
 
         self.assertEqual(self.get("/?uri=%2Fpath%2F&id=1").status_code, 200)
         self.assertEqual(self.get("/?uri=%2Fpath%2F&id=2").status_code, 200)
@@ -915,3 +915,170 @@ class TestPurgeComments(unittest.TestCase):
         self.client.post("/new?uri=test", data=json.dumps({"text": "..."}))
         self.app.db.comments.purge(3600)
         self.assertEqual(self.client.get("/id/1").status_code, 200)
+
+
+class TestCommentCounts(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp()
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", self.path)
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+
+        class App(Isso, core.Mixin):
+            pass
+
+        self.app = App(conf)
+        self.app.wsgi_app = FakeIP(self.app.wsgi_app, "192.168.1.1")
+        self.client = JSONClient(self.app, Response)
+
+    def tearDown(self):
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(self.path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
+
+    def testPendingCommentsNotCounted(self):
+        fd, path = tempfile.mkstemp()
+        conf = config.load(config.default_file())
+        conf.set("general", "dbpath", path)
+        conf.set("moderation", "enabled", "true")
+        conf.set("guard", "enabled", "off")
+        conf.set("hash", "algorithm", "none")
+
+        class App(Isso, core.Mixin):
+            pass
+
+        app = App(conf)
+        app.wsgi_app = FakeIP(app.wsgi_app, "192.168.1.1")
+        client = JSONClient(app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Pending comment"}))
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 0)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 0)
+        self.assertEqual(len(fetch_data["replies"]), 0)
+
+        app.db.comments.activate(1)
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 1)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 1)
+        self.assertEqual(len(fetch_data["replies"]), 1)
+
+        import time
+        for _ in range(10):
+            try:
+                os.unlink(path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
+        else:
+            pass
+
+    def testSoftDeletedParentNotCounted(self):
+        client = JSONClient(self.app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Parent"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Child", "parent": 1}))
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 2)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 2)
+
+        client.delete("/id/1")
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 1)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 1)
+
+    def testHardDeletedCommentNotCounted(self):
+        client = JSONClient(self.app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Comment 1"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Comment 2"}))
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 2)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 2)
+
+        client.delete("/id/1")
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 1)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 1)
+
+    def testCountAndFetchConsistent(self):
+        client = JSONClient(self.app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Comment 1"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Comment 2"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Reply to 1", "parent": 1}))
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+
+        self.assertEqual(count_data[0], 3)
+        self.assertEqual(fetch_data["total_replies"], 3)
+
+        self.assertEqual(
+            len([c for c in fetch_data["replies"] if c["mode"] == 1]),
+            2
+        )
+
+    def testSoftDeletedChildCommentNotCounted(self):
+        client = JSONClient(self.app, Response)
+
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Parent"}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Child 1", "parent": 1}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Child 2", "parent": 1}))
+        client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Grandchild", "parent": 2}))
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 4)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 4)
+
+        client.delete("/id/2")
+
+        count_data = loads(client.post("/count", data=json.dumps(["/test/"])).data)
+        self.assertEqual(count_data[0], 3)
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F").data)
+        self.assertEqual(fetch_data["total_replies"], 3)
+
+    def testHiddenRepliesCalculation(self):
+        client = JSONClient(self.app, Response)
+
+        for i in range(5):
+            client.post("/new?uri=%2Ftest%2F", data=json.dumps({"text": "Comment %d" % (i + 1)}))
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F&limit=2").data)
+        self.assertEqual(fetch_data["total_replies"], 5)
+        self.assertEqual(len(fetch_data["replies"]), 2)
+        self.assertEqual(fetch_data["hidden_replies"], 3)
+
+        client.delete("/id/1")
+
+        fetch_data = loads(client.get("/?uri=%2Ftest%2F&limit=2").data)
+        self.assertEqual(fetch_data["total_replies"], 4)
+        self.assertEqual(fetch_data["hidden_replies"], 2)
