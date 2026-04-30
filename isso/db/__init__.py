@@ -22,7 +22,7 @@ class SQLite3:
     a trigger for automated orphan removal.
     """
 
-    MAX_VERSION = 5
+    MAX_VERSION = 6
 
     def __init__(self, path, conf):
         self.path = os.path.expanduser(path)
@@ -41,6 +41,19 @@ class SQLite3:
             self.execute("PRAGMA user_version = %i" % SQLite3.MAX_VERSION)
         else:
             self.migrate(to=SQLite3.MAX_VERSION)
+
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS import_mappings (
+                source TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                internal_id INTEGER NOT NULL,
+                thread_uri TEXT NOT NULL,
+                PRIMARY KEY (source, external_id, thread_uri)
+            )
+        """)
+        self.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_source ON import_mappings(source)")
+        self.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_external_id ON import_mappings(external_id)")
+        self.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_thread_uri ON import_mappings(thread_uri)")
 
         self.execute(
             [
@@ -187,6 +200,30 @@ class SQLite3:
                     logger.error("Migrating DB version 4 to 5 failed: %s", e)
                     raise RuntimeError("Migrating DB version 4 to 5 failed: %s" % e)
 
+        if self.version == 5:
+            with sqlite3.connect(self.path) as con:
+                con.execute("BEGIN TRANSACTION")
+                try:
+                    con.execute("""
+                        CREATE TABLE IF NOT EXISTS import_mappings (
+                            source TEXT NOT NULL,
+                            external_id TEXT NOT NULL,
+                            internal_id INTEGER NOT NULL,
+                            thread_uri TEXT NOT NULL,
+                            PRIMARY KEY (source, external_id, thread_uri)
+                        )
+                    """)
+                    con.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_source ON import_mappings(source)")
+                    con.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_external_id ON import_mappings(external_id)")
+                    con.execute("CREATE INDEX IF NOT EXISTS idx_import_mappings_thread_uri ON import_mappings(thread_uri)")
+                    con.execute("PRAGMA user_version = 6")
+                    con.execute("COMMIT")
+                    logger.info("Migrating DB version 5 to 6 by adding import_mappings table")
+                except sqlite3.Error as e:
+                    con.execute("ROLLBACK")
+                    logger.error("Migrating DB version 5 to 6 failed: %s", e)
+                    raise RuntimeError("Migrating DB version 5 to 6 failed: %s" % e)
+
     def migrate_to_version_4(self, con):
         # check if "notification" column exists in "comments" table
         rv = con.execute("PRAGMA table_info(comments)").fetchall()
@@ -205,3 +242,23 @@ class SQLite3:
             con.execute("ROLLBACK")
             logger.error("Migrating DB version 3 to 4 failed: %s", e)
             raise RuntimeError("Migrating DB version 3 to 4 failed: %s" % e)
+
+    def get_import_mapping(self, source, external_id, thread_uri):
+        rv = self.execute(
+            "SELECT internal_id FROM import_mappings WHERE source = ? AND external_id = ? AND thread_uri = ?",
+            (source, str(external_id), thread_uri),
+        ).fetchone()
+        return rv[0] if rv else None
+
+    def save_import_mapping(self, source, external_id, internal_id, thread_uri):
+        self.execute(
+            "INSERT OR REPLACE INTO import_mappings (source, external_id, internal_id, thread_uri) VALUES (?, ?, ?, ?)",
+            (source, str(external_id), internal_id, thread_uri),
+        )
+
+    def get_all_import_mappings(self, source, thread_uri):
+        rv = self.execute(
+            "SELECT external_id, internal_id FROM import_mappings WHERE source = ? AND thread_uri = ?",
+            (source, thread_uri),
+        ).fetchall()
+        return {str(row[0]): row[1] for row in rv}
